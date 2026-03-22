@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blog — WASM</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 0 auto; padding: 1rem; }
+    h1 { margin-top: 0; }
+    section { margin-bottom: 1.5rem; }
+    form { display: flex; flex-direction: column; gap: 0.5rem; max-width: 320px; }
+    input, textarea, button { padding: 0.5rem; font: inherit; }
+    textarea { min-height: 80px; resize: vertical; }
+    button { cursor: pointer; }
+    .auth-status { padding: 0.5rem; background: #eee; border-radius: 4px; margin-bottom: 1rem; }
+    .auth-status.logged-in { background: #cfc; }
+    .post { border: 1px solid #ccc; border-radius: 6px; padding: 1rem; margin-bottom: 0.75rem; }
+    .post h3 { margin: 0 0 0.5rem 0; }
+    .post-meta { font-size: 0.85rem; color: #666; margin-bottom: 0.5rem; }
+    .post-actions { margin-top: 0.5rem; }
+    .post-actions button { margin-right: 0.5rem; }
+    .error { color: #c00; margin-top: 0.5rem; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Blog</h1>
+
+  <section id="auth-status-section" class="auth-status">
+    <span id="auth-status-text">Загрузка…</span>
+    <button id="btn-logout" class="hidden">Выйти</button>
+  </section>
+
+  <section id="register-section">
+    <h2>Регистрация</h2>
+    <form id="form-register">
+      <input type="text" id="register-username" placeholder="Имя пользователя" required />
+      <input type="email" id="register-email" placeholder="Email" required />
+      <input type="password" id="register-password" placeholder="Пароль" required />
+      <button type="submit">Зарегистрироваться</button>
+    </form>
+    <p id="register-error" class="error hidden"></p>
+  </section>
+
+  <section id="login-section">
+    <h2>Вход</h2>
+    <form id="form-login">
+      <input type="text" id="login-username" placeholder="Имя пользователя" required />
+      <input type="password" id="login-password" placeholder="Пароль" required />
+      <button type="submit">Войти</button>
+    </form>
+    <p id="login-error" class="error hidden"></p>
+  </section>
+
+  <section id="create-section" class="hidden">
+    <h2>Новый пост</h2>
+    <form id="form-create">
+      <input type="text" id="create-title" placeholder="Заголовок" required />
+      <textarea id="create-content" placeholder="Содержание" required></textarea>
+      <button type="submit">Опубликовать</button>
+    </form>
+    <p id="create-error" class="error hidden"></p>
+  </section>
+
+  <section id="posts-section">
+    <h2>Посты</h2>
+    <div id="posts-list"></div>
+    <p id="posts-error" class="error hidden"></p>
+  </section>
+
+  <section id="edit-section" class="hidden">
+    <h2>Редактирование поста</h2>
+    <form id="form-edit">
+      <input type="hidden" id="edit-id" />
+      <input type="text" id="edit-title" placeholder="Заголовок" required />
+      <textarea id="edit-content" placeholder="Содержание" required></textarea>
+      <button type="submit">Сохранить</button>
+      <button type="button" id="edit-cancel">Отмена</button>
+    </form>
+    <p id="edit-error" class="error hidden"></p>
+  </section>
+
+  <script type="module">
+    import init, { BlogApp, getTokenFromStorage, getUserIdFromStorage } from './pkg/blog_wasm.js';
+
+    /** Базовый URL blog-server (HTTP), совпадает с blog-wasm DEFAULT_SERVER_URL. */
+    const SERVER_URL = 'http://localhost:8080';
+    /** Сколько постов запрашивать при открытии страницы. */
+    const POSTS_PAGE_LIMIT = 50;
+
+    function showError(id, msg) {
+      const el = document.getElementById(id);
+      el.textContent = msg || '';
+      el.classList.toggle('hidden', !msg);
+    }
+
+    function setAuthUI(authenticated) {
+      const text = document.getElementById('auth-status-text');
+      const logoutBtn = document.getElementById('btn-logout');
+      const createSection = document.getElementById('create-section');
+      if (authenticated) {
+        text.textContent = 'Вы вошли в систему.';
+        logoutBtn.classList.remove('hidden');
+        createSection.classList.remove('hidden');
+      } else {
+        text.textContent = 'Вы не авторизованы.';
+        logoutBtn.classList.add('hidden');
+        createSection.classList.add('hidden');
+      }
+    }
+
+    async function run() {
+      await init();
+      const app = new BlogApp(SERVER_URL);
+
+      function refreshAuthUI() {
+        setAuthUI(app.isAuthenticated());
+      }
+
+      document.getElementById('btn-logout').onclick = () => {
+        app.logout();
+        refreshAuthUI();
+      };
+
+      document.getElementById('form-register').onsubmit = async (e) => {
+        e.preventDefault();
+        const username = document.getElementById('register-username').value.trim();
+        const email = document.getElementById('register-email').value.trim();
+        const password = document.getElementById('register-password').value;
+        showError('register-error', '');
+        if (!username || !email || !password) {
+          showError('register-error', 'Заполните все поля.');
+          return;
+        }
+        try {
+          await app.register(username, email, password);
+          showError('register-error', '');
+          refreshAuthUI();
+          loadPosts();
+        } catch (err) {
+          showError('register-error', err.message || String(err));
+        }
+      };
+
+      document.getElementById('form-login').onsubmit = async (e) => {
+        e.preventDefault();
+        const username = document.getElementById('login-username').value.trim();
+        const password = document.getElementById('login-password').value;
+        showError('login-error', '');
+        if (!username || !password) {
+          showError('login-error', 'Заполните все поля.');
+          return;
+        }
+        try {
+          await app.login(username, password);
+          showError('login-error', '');
+          refreshAuthUI();
+          loadPosts();
+        } catch (err) {
+          showError('login-error', err.message || String(err));
+        }
+      };
+
+      document.getElementById('form-create').onsubmit = async (e) => {
+        e.preventDefault();
+        const title = document.getElementById('create-title').value.trim();
+        const content = document.getElementById('create-content').value.trim();
+        showError('create-error', '');
+        if (!title || !content) {
+          showError('create-error', 'Заполните заголовок и содержание.');
+          return;
+        }
+        try {
+          await app.createPost(title, content);
+          document.getElementById('create-title').value = '';
+          document.getElementById('create-content').value = '';
+          showError('create-error', '');
+          loadPosts();
+        } catch (err) {
+          showError('create-error', err.message || String(err));
+        }
+      };
+
+      document.getElementById('form-edit').onsubmit = async (e) => {
+        e.preventDefault();
+        const id = document.getElementById('edit-id').value;
+        const title = document.getElementById('edit-title').value.trim();
+        const content = document.getElementById('edit-content').value.trim();
+        showError('edit-error', '');
+        if (!title || !content) {
+          showError('edit-error', 'Заполните заголовок и содержание.');
+          return;
+        }
+        try {
+          await app.updatePost(id, title, content);
+          document.getElementById('edit-section').classList.add('hidden');
+          showError('edit-error', '');
+          loadPosts();
+        } catch (err) {
+          showError('edit-error', err.message || String(err));
+        }
+      };
+
+      document.getElementById('edit-cancel').onclick = () => {
+        document.getElementById('edit-section').classList.add('hidden');
+      };
+
+      async function loadPosts() {
+        const listEl = document.getElementById('posts-list');
+        listEl.innerHTML = '';
+        showError('posts-error', '');
+        try {
+          const result = await app.loadPosts(POSTS_PAGE_LIMIT, 0);
+          const posts = result.posts || [];
+          if (posts.length === 0) {
+            listEl.innerHTML = '<p>Нет постов.</p>';
+            return;
+          }
+          /** ID текущего пользователя (после login/register); иначе кнопки редактирования не показываем как «автор». */
+          let currentUserId = null;
+          try {
+            currentUserId = getUserIdFromStorage();
+          } catch (_) {}
+          posts.forEach((post) => {
+            const div = document.createElement('div');
+            div.className = 'post';
+            div.dataset.id = post.id;
+            div.innerHTML = `
+              <h3>${escapeHtml(post.title)}</h3>
+              <div class="post-meta">id: ${escapeHtml(post.id)} · author_id: ${escapeHtml(post.author_id)}</div>
+              <p>${escapeHtml(post.content)}</p>
+              <div class="post-actions"></div>
+            `;
+            const actions = div.querySelector('.post-actions');
+            const isAuthor =
+              currentUserId != null &&
+              String(currentUserId) === String(post.author_id);
+            if (isAuthor) {
+              const editBtn = document.createElement('button');
+              editBtn.textContent = 'Редактировать';
+              editBtn.onclick = () => openEdit(post);
+              actions.appendChild(editBtn);
+              const delBtn = document.createElement('button');
+              delBtn.textContent = 'Удалить';
+              delBtn.onclick = () => deletePost(app, post.id, div, loadPosts);
+              actions.appendChild(delBtn);
+            }
+            listEl.appendChild(div);
+          });
+        } catch (err) {
+          showError('posts-error', err.message || String(err));
+        }
+      }
+
+      function openEdit(post) {
+        document.getElementById('edit-id').value = post.id;
+        document.getElementById('edit-title').value = post.title;
+        document.getElementById('edit-content').value = post.content;
+        document.getElementById('edit-section').classList.remove('hidden');
+      }
+
+      async function deletePost(app, id, rowEl, reload) {
+        if (!confirm('Удалить пост?')) return;
+        try {
+          await app.deletePost(id);
+          rowEl.remove();
+          reload();
+        } catch (err) {
+          alert(err.message || String(err));
+        }
+      }
+
+      function escapeHtml(s) {
+        const div = document.createElement('div');
+        div.textContent = s;
+        return div.innerHTML;
+      }
+
+      refreshAuthUI();
+      loadPosts();
+    }
+
+    run().catch((e) => {
+      document.getElementById('auth-status-text').textContent = 'Ошибка загрузки: ' + e;
+      console.error(e);
+    });
+  </script>
+</body>
+</html>

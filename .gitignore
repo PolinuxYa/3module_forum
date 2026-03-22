@@ -1,0 +1,9 @@
+# Rust / Cargo
+/target/
+
+# Локальные секреты и окружение (в корне и в крейтах, например blog-server/.env)
+**/.env
+.env
+
+# Кэш sqlx offline (если используется `sqlx prepare`)
+.sqlx/
